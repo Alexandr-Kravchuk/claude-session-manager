@@ -161,7 +161,7 @@ final class UsageStore: ObservableObject {
                 errorMessage = nil
                 history.record(snap)
                 notifications.evaluate(recommendation)
-                limitAlerts.evaluate(snap)
+                limitAlerts.evaluate(snap, weeklyLimitedSessionBudget: weeklyLimitedSessionBudget)
                 rescheduleTimer(for: snap)
             } else {
                 errorMessage = "No session data from API."
@@ -369,6 +369,11 @@ final class UsageStore: ObservableObject {
         return Date().timeIntervalSince(lastUpdated) > Self.staleThreshold
     }
 
+    var weeklyLimitedSessionBudget: Double? {
+        guard let snapshot, !isStale else { return nil }
+        return weeklyLimitedSessionPoints(snapshot: snapshot, samples: history.samples)
+    }
+
     /// We have data on screen but can't vouch for its freshness — show a warning
     /// rather than a confident health colour.
     var isDegraded: Bool {
@@ -383,10 +388,10 @@ final class UsageStore: ObservableObject {
         if let sessionRecovery = recoveryText(for: snap.session) {
             return sessionRecovery
         }
-        let session = menuBarSegment(label: "5h", window: snap.session)
+        let session = menuBarSegment(kind: .session, window: snap.session)
         // Weekly may be absent (e.g. older API shape); show session alone then.
         guard let weekly = snap.weekly else { return session }
-        return "\(session) · \(menuBarSegment(label: "7d", window: weekly))"
+        return "\(session) · \(menuBarSegment(kind: .weekly, window: weekly))"
     }
 
     var menuBarIcon: String {
@@ -429,14 +434,14 @@ final class UsageStore: ObservableObject {
             id: "5h",
             symbol: urgencies.session.statusSymbol,
             color: Self.color(for: urgencies.session),
-            text: menuBarSegment(label: "5h", window: snap.session)
+            text: menuBarSegment(kind: .session, window: snap.session)
         )]
         if let weekly = snap.weekly, let weeklyUrgency = urgencies.weekly {
             items.append(MenuBarItem(
                 id: "7d",
                 symbol: urgencies.weeklyHeadroom ? "arrow.up.circle.fill" : weeklyUrgency.statusSymbol,
                 color: urgencies.weeklyHeadroom ? .blue : Self.color(for: weeklyUrgency),
-                text: menuBarSegment(label: "7d", window: weekly)
+                text: menuBarSegment(kind: .weekly, window: weekly)
             ))
         }
         return items
@@ -451,11 +456,18 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    private func menuBarSegment(label: String, window: RateWindow) -> String {
-        if let recovery = recoveryText(for: window) {
-            return "\(label) \(recovery)"
+    private func menuBarSegment(kind: WindowKind, window: RateWindow) -> String {
+        let remaining = window.remainingPercent
+        switch kind {
+        case .session:
+            return "5h \(Int(remaining.rounded()))%"
+        case .weekly:
+            if let recovery = recoveryText(for: window) {
+                return "7d \(recovery)"
+            }
+            if remaining > 0, remaining < 1 { return "7d <1%" }
+            return "7d \(Int(remaining.rounded()))%"
         }
-        return "\(label) \(Int(window.remainingPercent.rounded()))%"
     }
 
     private func recoveryText(for window: RateWindow) -> String? {
@@ -487,7 +499,7 @@ final class UsageStore: ObservableObject {
         )
         snapshot = snap
         lastUpdated = Date()
-        limitAlerts.evaluate(snap)
+        limitAlerts.evaluate(snap, weeklyLimitedSessionBudget: weeklyLimitedSessionBudget)
         // Don't let a debug session leave fabricated suppression timestamps behind under
         // the same persisted keys real alerts use.
         limitAlerts.clearDebugState()

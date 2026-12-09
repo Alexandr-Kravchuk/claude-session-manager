@@ -11,6 +11,7 @@ struct LimitAlertEntry: Identifiable {
     let title: String
     let window: RateWindow
     let resetsAt: Date
+    let weeklyLimitedSessionBudget: Double?
 }
 
 /// Last-resort, impossible-to-miss escalation above the standard notification banner:
@@ -59,10 +60,10 @@ final class LimitAlertPresenter: NSObject {
         UserDefaults.standard.set(until.timeIntervalSince1970, forKey: Self.suppressKey(scope))
     }
 
-    func evaluate(_ snapshot: UsageSnapshot) {
+    func evaluate(_ snapshot: UsageSnapshot, weeklyLimitedSessionBudget: Double?) {
         guard Self.isEnabled else { return }  // settingChanged(enabled:) already closes any open panel
 
-        let qualifying = qualifyingEntries(for: snapshot)
+        let qualifying = qualifyingEntries(for: snapshot, weeklyLimitedSessionBudget: weeklyLimitedSessionBudget)
         guard !qualifying.isEmpty else {
             if panel != nil { close() }  // every window recovered — nothing left to warn about
             return
@@ -87,7 +88,7 @@ final class LimitAlertPresenter: NSObject {
     /// All windows currently under their threshold, regardless of whether they've already
     /// been alerted on — this is what the dialog DISPLAYS. `evaluate` separately decides,
     /// from persisted suppression state, whether any of them are new enough to interrupt for.
-    private func qualifyingEntries(for snapshot: UsageSnapshot) -> [LimitAlertEntry] {
+    private func qualifyingEntries(for snapshot: UsageSnapshot, weeklyLimitedSessionBudget: Double?) -> [LimitAlertEntry] {
         var specs: [(scope: LimitAlertEntry.Scope, title: String, window: RateWindow, threshold: Double)] =
             [(.session, "5-hour limit", snapshot.session, Self.sessionThreshold)]
         if let weekly = snapshot.weekly {
@@ -103,7 +104,13 @@ final class LimitAlertPresenter: NSObject {
             // same guard as RateWindow.paceTier.
             guard spec.window.remainingPercent < spec.threshold, let resetsAt = spec.window.resetsAt else { return nil }
             if spec.scope == .session, resetsAt.timeIntervalSinceNow < Self.imminentResetWindow { return nil }
-            return LimitAlertEntry(scope: spec.scope, title: spec.title, window: spec.window, resetsAt: resetsAt)
+            return LimitAlertEntry(
+                scope: spec.scope,
+                title: spec.title,
+                window: spec.window,
+                resetsAt: resetsAt,
+                weeklyLimitedSessionBudget: spec.scope == .weekly ? weeklyLimitedSessionBudget : nil
+            )
         }
     }
 

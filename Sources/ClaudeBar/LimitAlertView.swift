@@ -5,11 +5,9 @@ struct LimitAlertView: View {
     let onDismiss: () -> Void
     let onSnooze: () -> Void
 
-    /// Matches the codebase-wide "exhausted" cutoff (RateWindow.paceTier's `.runsOut`,
-    /// UsageStore.recoveryText) so this dialog's red/orange split never disagrees with what
-    /// the menu bar is already showing for the same number.
+    /// Use the same critical remaining-budget threshold as the weekly dialog trigger.
     private var isCritical: Bool {
-        entries.contains { $0.window.remainingPercent < 5 }
+        entries.contains { $0.window.remainingPercent < LimitAlertPresenter.weeklyThreshold }
     }
 
     var body: some View {
@@ -48,6 +46,9 @@ struct LimitAlertView: View {
             Text(detailLine(entry.window))
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
+            if let points = entry.weeklyLimitedSessionBudget {
+                WeeklySessionBudgetText(points: points)
+            }
         }
     }
 
@@ -60,5 +61,17 @@ struct LimitAlertView: View {
             parts.append("at this rate: ~\(formatDuration(exhaustion)) left")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct WeeklySessionBudgetText: View {
+    let points: Double
+
+    var body: some View {
+        let amount = points > 0 && points < 1 ? "<1" : "≈\(Int(points.rounded()))"
+        return Text("Weekly limit leaves \(amount) pp of 5h usage")
+            .font(.system(size: 11))
+            .foregroundColor(.secondary)
+            .accessibilityLabel("Weekly limit leaves \(points.formatted(.number.precision(.fractionLength(0...1)))) percentage points of 5-hour usage")
     }
 }

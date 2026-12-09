@@ -8,6 +8,7 @@ struct StatisticsContent: View {
     let samples: [UsageSample]
     let snapshot: UsageSnapshot?
     let lastUpdated: Date?
+    let weeklyLimitedSessionBudget: Double?
     let openCount: Int
 
     @State private var tab: StatisticsTab = .usage
@@ -102,6 +103,7 @@ struct StatisticsContent: View {
                     BurnChartView(
                         samples: chartSamples,
                         snapshot: snapshot,
+                        weeklyLimitedSessionBudget: weeklyLimitedSessionBudget,
                         range: range,
                         chartHeight: chartHeight
                     )
@@ -355,6 +357,7 @@ struct StatisticsContent: View {
 private struct BurnChartView: View {
     let samples: [UsageSample]        // decimated to the range's density; full retained history
     let snapshot: UsageSnapshot?
+    let weeklyLimitedSessionBudget: Double?
     let range: HistoryRange
     let chartHeight: CGFloat
 
@@ -639,6 +642,7 @@ private struct BurnChartView: View {
             forecastMarks
             finishLineMarks
             nowDividerMark
+            weeklySessionThresholdMark
         }
         .chartYScale(domain: 0...100)
         .chartXScale(domain: domainStart ... domainEnd)
@@ -905,6 +909,35 @@ private struct BurnChartView: View {
                 )
                 .foregroundStyle(color(forSeries: forecast.series).opacity(0.85))
                 .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [8, 4]))
+            }
+        }
+    }
+
+    @ChartContentBuilder
+    private var weeklySessionThresholdMark: some ChartContent {
+        if let snapshot, let weeklyLimitedSessionBudget,
+           let sessionReset = snapshot.session.resetsAt, let weeklyReset = snapshot.weekly?.resetsAt {
+            // The threshold describes only the two current quota windows.
+            let start = max(domainStart, nowAnchor)
+            let end = min(domainEnd, sessionReset, weeklyReset)
+            if start < end {
+                let percent = snapshot.session.usedPercent + weeklyLimitedSessionBudget
+                RuleMark(
+                    xStart: .value("Start", start),
+                    xEnd: .value("End", end),
+                    y: .value("5h threshold for 7d exhaustion", percent)
+                )
+                .foregroundStyle(Color.orange)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+                .annotation(position: percent >= 90 ? .bottom : .top, spacing: 4) {
+                    Text(weeklyLimitedSessionBudget == 0
+                        ? "7d already exhausted"
+                        : "7d runs out at ≈\(Int(percent.rounded()))% of 5h")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color(NSColor.windowBackgroundColor)))
+                }
             }
         }
     }
@@ -1625,7 +1658,7 @@ func cutPolyline(_ points: [(Date, Double)], at date: Date) -> [(Date, Double)] 
 func runFastBurnSegmentsSelfCheck() {
     func s(_ minutes: Double, _ pct: Double) -> UsageSample {
         UsageSample(t: minutes * 60, session: pct, weekly: nil, scoped: nil,
-                    scopedModel: nil, sonnet: nil, opus: nil)
+                    scopedModel: nil, sonnet: nil, opus: nil, sessionResetsAt: nil, weeklyResetsAt: nil)
     }
     // 0→5 % in 4 min = 75 %/h (fires); then 5→1 % is a reset, so exactly one segment.
     assert(fastBurnSegments(in: [s(0, 0), s(4, 5), s(8, 1)]).count == 1)

@@ -14,6 +14,9 @@ struct UsageSample: Codable {
     // New samples never write them (the endpoint stopped populating the fixed windows).
     let sonnet: Double?
     let opus: Double?
+    // Older history entries predate reset timestamps.
+    let sessionResetsAt: Date?
+    let weeklyResetsAt: Date?
 
     var date: Date { Date(timeIntervalSince1970: t) }
 }
@@ -52,7 +55,9 @@ final class UsageHistoryStore: ObservableObject {
             scoped: snapshot.scopedWeekly?.usedPercent,
             scopedModel: snapshot.scopedModelName,
             sonnet: nil,
-            opus: nil
+            opus: nil,
+            sessionResetsAt: snapshot.session.resetsAt,
+            weeklyResetsAt: snapshot.weekly?.resetsAt
         )
 
         if let last = samples.last,
@@ -67,7 +72,9 @@ final class UsageHistoryStore: ObservableObject {
                 scoped: sample.scoped,
                 scopedModel: sample.scopedModel,
                 sonnet: sample.sonnet,
-                opus: sample.opus
+                opus: sample.opus,
+                sessionResetsAt: sample.sessionResetsAt,
+                weeklyResetsAt: sample.weeklyResetsAt
             )
             return
         }
@@ -124,4 +131,49 @@ final class UsageHistoryStore: ObservableObject {
         // truncated or empty file in place of the accumulated history.
         try? blob.data(using: .utf8)?.write(to: fileURL, options: .atomic)
     }
+}
+
+/// Additional 5h percentage points the general weekly quota can cover at the observed
+/// conversion rate. Compare the remaining budgets while both live windows are active.
+func weeklyLimitedSessionPoints(snapshot: UsageSnapshot, samples: [UsageSample], now: Date = Date()) -> Double? {
+    guard let weekly = snapshot.weekly,
+          let sessionReset = snapshot.session.resetsAt, sessionReset > now,
+          let weeklyReset = weekly.resetsAt, weeklyReset > now,
+          let ratio = weeklyPointsPerSessionPoint(samples: samples, asOf: snapshot.fetchedAt) else { return nil }
+
+    let points = weekly.remainingPercent / ratio
+    return points < snapshot.session.remainingPercent ? points : nil
+}
+
+private func weeklyPointsPerSessionPoint(samples: [UsageSample], asOf: Date) -> Double? {
+    let cutoff = asOf.addingTimeInterval(-7 * 86400)
+    var sessionPoints = 0.0
+    var weeklyPoints = 0.0
+    var weeklyIncreases = 0
+
+    for (previous, current) in zip(samples.reversed().dropFirst(), samples.reversed()) {
+        guard previous.date >= cutoff else { break }
+        let gap = current.t - previous.t
+        guard current.date <= asOf, gap > 0, gap <= 15 * 60,
+              let previousWeekly = previous.weekly, let currentWeekly = current.weekly,
+              previous.session >= 0, current.session >= previous.session, current.session < 100,
+              previousWeekly >= 0, currentWeekly >= previousWeekly, currentWeekly < 100,
+              staysInWindow(previous.sessionResetsAt, current.sessionResetsAt, at: current.date),
+              staysInWindow(previous.weeklyResetsAt, current.weeklyResetsAt, at: current.date) else { continue }
+
+        // Include intervals where just one counter moved: quota percentages can update
+        // in separate steps. Dividing the totals avoids overweighting those small changes.
+        sessionPoints += current.session - previous.session
+        weeklyPoints += currentWeekly - previousWeekly
+        if currentWeekly > previousWeekly { weeklyIncreases += 1 }
+    }
+
+    guard weeklyIncreases >= 3, weeklyPoints >= 3, sessionPoints >= 30 else { return nil }
+    return weeklyPoints / sessionPoints
+}
+
+private func staysInWindow(_ previousReset: Date?, _ currentReset: Date?, at date: Date) -> Bool {
+    // Legacy samples can only use the nondecreasing counter check above.
+    guard let previousReset else { return true }
+    return previousReset > date && (currentReset == nil || currentReset == previousReset)
 }

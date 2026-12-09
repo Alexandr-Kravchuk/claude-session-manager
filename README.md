@@ -5,6 +5,8 @@ A macOS menu bar app that shows your Claude Code usage limits and tells you when
 ## Features
 
 - Live usage bars for the 5-hour session window and the 7-day weekly windows (including the Sonnet/Opus split where your plan reports it)
+- When the general weekly quota is tighter, the menu estimates how many percentage points of 5-hour usage it can still cover, based on recent local usage history
+- Statistics marks the estimated 5-hour usage level at which the general weekly quota runs out
 - Pace projection: where each window is headed at reset, with deviation-band bars and headroom advice
 - Menu bar icon colored by projected usage, so a glance is enough
 - Context-aware recommendations — keep going, slow down, or when the window stabilizes

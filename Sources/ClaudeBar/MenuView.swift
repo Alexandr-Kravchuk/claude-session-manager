@@ -19,7 +19,20 @@ struct MenuView: View {
             headerSection
             Divider()
             if let snap = store.snapshot {
-                windowRow(title: "Session (5 hours)", window: snap.session, icon: "clock.fill", kind: .session)
+                let weeklyBudget = store.weeklyLimitedSessionBudget
+                windowRow(
+                    title: "Session (5 hours)",
+                    window: snap.session,
+                    icon: "clock.fill",
+                    kind: .session,
+                    weeklyLimitAt: weeklyBudget.map { snap.session.usedPercent + $0 }
+                )
+                if let points = weeklyBudget {
+                    WeeklySessionBudgetText(points: points)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                }
                 if let weekly = snap.weekly {
                     Divider().padding(.horizontal, 16)
                     windowRow(title: "Weekly", window: weekly, icon: "calendar", kind: .weekly)
@@ -101,17 +114,36 @@ struct MenuView: View {
     }
 
     @ViewBuilder
-    private func windowRow(title: String, window: RateWindow, icon: String, kind: WindowKind) -> some View {
+    private func windowRow(
+        title: String, window: RateWindow, icon: String, kind: WindowKind, weeklyLimitAt: Double? = nil
+    ) -> some View {
         if newPaceUI {
-            paceRow(title: title, window: window, icon: icon, kind: kind)
+            paceRow(title: title, window: window, icon: icon, kind: kind, weeklyLimitAt: weeklyLimitAt)
         } else {
-            legacyRow(title: title, window: window, icon: icon)
+            legacyRow(title: title, window: window, icon: icon, weeklyLimitAt: weeklyLimitAt)
+        }
+    }
+
+    @ViewBuilder
+    private func weeklyLimitMarker(at usedPercent: Double?, barWidth: CGFloat) -> some View {
+        if let usedPercent {
+            let barPercent = fillBars ? usedPercent : 100 - usedPercent
+            let markerWidth: CGFloat = 3
+            let x = barWidth * barPercent / 100 - markerWidth / 2
+            Capsule()
+                .fill(Color.orange)
+                .frame(width: markerWidth, height: 9)
+                .offset(x: max(0, min(barWidth - markerWidth, x)))
+                .help("Estimated weekly limit at ≈\(Int(usedPercent.rounded()))% of 5h used")
+                .accessibilityHidden(true)
         }
     }
 
     // MARK: - New pace UI
 
-    private func paceRow(title: String, window: RateWindow, icon: String, kind: WindowKind) -> some View {
+    private func paceRow(
+        title: String, window: RateWindow, icon: String, kind: WindowKind, weeklyLimitAt: Double?
+    ) -> some View {
         let tier = window.paceTier(kind: kind)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -130,7 +162,7 @@ struct MenuView: View {
                     .foregroundColor(.primary)
             }
 
-            paceBar(window: window, tier: tier, kind: kind)
+            paceBar(window: window, tier: tier, kind: kind, weeklyLimitAt: weeklyLimitAt)
 
             if let resetIn = window.timeUntilReset {
                 HStack(spacing: 4) {
@@ -179,7 +211,7 @@ struct MenuView: View {
     /// Bullet-style bar: neutral base fill, a tier-colored band for the gap between
     /// the fill edge and the even-pace caret, and the caret itself. Geometry is shared
     /// by both fill modes: `a` is the fill edge, `b` the even-pace position.
-    private func paceBar(window: RateWindow, tier: PaceTier, kind: WindowKind) -> some View {
+    private func paceBar(window: RateWindow, tier: PaceTier, kind: WindowKind, weeklyLimitAt: Double?) -> some View {
         GeometryReader { geo in
             let width = geo.size.width
             let fillEdge = min(100.0, max(0.0, fillBars ? window.usedPercent : window.remainingPercent))
@@ -245,6 +277,7 @@ struct MenuView: View {
                         .fill(Color.secondary.opacity(0.45))
                         .frame(width: width * fillEdge / 100, height: 6)
                 }
+                weeklyLimitMarker(at: weeklyLimitAt, barWidth: width)
             }
             .animation(.easeInOut(duration: 0.4), value: window.remainingPercent)
         }
@@ -344,7 +377,7 @@ struct MenuView: View {
 
     // MARK: - Legacy row
 
-    private func legacyRow(title: String, window: RateWindow, icon: String) -> some View {
+    private func legacyRow(title: String, window: RateWindow, icon: String, weeklyLimitAt: Double?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -377,6 +410,7 @@ struct MenuView: View {
                             .offset(x: max(0, min(geo.size.width - 2, markerX - 1)))
                             .animation(.easeInOut(duration: 0.4), value: markerX)
                     }
+                    weeklyLimitMarker(at: weeklyLimitAt, barWidth: geo.size.width)
                 }
             }
             .frame(height: 9)

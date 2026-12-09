@@ -13,6 +13,7 @@ struct StatisticsView: View {
             activity: store.activity,
             snapshot: store.snapshot,
             lastUpdated: store.lastUpdated,
+            weeklyLimitedSessionBudget: store.weeklyLimitedSessionBudget,
             openCount: openCount
         )
     }
@@ -25,6 +26,7 @@ private struct StatisticsLiveContent: View {
     let activity: ActivityProfile
     let snapshot: UsageSnapshot?
     let lastUpdated: Date?
+    let weeklyLimitedSessionBudget: Double?
     let openCount: Int
 
     var body: some View {
@@ -33,6 +35,7 @@ private struct StatisticsLiveContent: View {
             samples: history.samples,
             snapshot: snapshot,
             lastUpdated: lastUpdated,
+            weeklyLimitedSessionBudget: weeklyLimitedSessionBudget,
             openCount: openCount
         )
     }
