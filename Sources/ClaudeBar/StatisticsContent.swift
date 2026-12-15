@@ -518,7 +518,10 @@ private struct BurnChartView: View {
         guard let conversion, conversion.weeklyPerSession > 0 else { return nil }
         var text = String(format: "Conversion: 1%% of 7d ≈ %.1f%% of 5h", 1 / conversion.weeklyPerSession)
         if let range = conversion.halfWeekRange {
-            text += String(format: ", %.1f–%.1f across the two halves of the week", 1 / range.upperBound, 1 / range.lowerBound)
+            let low = String(format: "%.1f", 1 / range.upperBound)
+            let high = String(format: "%.1f", 1 / range.lowerBound)
+            // "6.5–6.5 %" reads as a typo: when both halves round alike, say they agree.
+            text += low == high ? ", the same in both halves of the week" : ", \(low)–\(high)% across the two halves of the week"
         }
         return text + " · all models"
     }
@@ -565,6 +568,7 @@ private struct BurnChartView: View {
         guard isShortRange, let next = futureWeeklyCeilings.first else { return nil }
         let level = Int(next.level.rounded())
         return "Next capped 5h window: 7d ceiling ≈\(level)% of 5h, \(stamp(next.start))–\(stamp(next.end))"
+            + " · assumes the current 5h pace holds and a new window starts at each reset"
     }
 
     /// The forecasts the chart actually draws. On 14d/30d a 5-hour window is a fraction of a
@@ -1245,8 +1249,21 @@ private struct BurnChartView: View {
 
     private func forecastLine(_ forecast: BurnForecast) -> String {
         if forecast.cappedByWeekly, let runOut = forecast.exhaustsAt {
-            return "\(forecast.series): 7d runs out first at \(stamp(runOut)), holding it at \(Int(forecast.percentAtReset.rounded()))% of 5h."
+            return "\(forecast.series): at the current 5h pace, 7d runs out first at \(stamp(runOut)), holding it at \(Int(forecast.percentAtReset.rounded()))% of 5h."
         }
+        let line = ownPaceLine(forecast)
+        // Two weekly run-outs on one chart read as a contradiction unless each names its pace.
+        guard forecast.series == "Weekly", let paceRunOut = weeklyPaceRunOut,
+              forecast.exhaustsAt.map({ paceRunOut < $0 }) ?? true else { return line }
+        return "\(line) That is the week's average pace; at the current 5h pace it runs out \(stamp(paceRunOut))."
+    }
+
+    /// Where the weekly line at the 5h pace reaches 100 %, if it does before the weekly reset.
+    private var weeklyPaceRunOut: Date? {
+        weeklyAtSessionPace.first { $0.1 >= 100 }?.0
+    }
+
+    private func ownPaceLine(_ forecast: BurnForecast) -> String {
         // Matches the menu's "Early" chip: no pace worth trusting yet, so claim nothing beyond
         // where the window resets.
         guard forecast.paceKnown else {

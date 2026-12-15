@@ -145,6 +145,18 @@ func weeklyLimitedSessionPoints(snapshot: UsageSnapshot, samples: [UsageSample],
     return points < snapshot.session.remainingPercent ? points : nil
 }
 
+/// Time until the weekly quota runs out at the current 5-hour burn rate, when that comes before
+/// the 5-hour window resets. `budget` is `weeklyLimitedSessionPoints`: the 5h points the weekly
+/// quota still covers. Nil while the weekly limit does not bind, or while the 5h pace is too early
+/// to trust — the same gate the 5h forecast uses in the menu and on the chart, so all three agree.
+func weeklyRunsOutIn(session: RateWindow, budget: Double?) -> TimeInterval? {
+    guard let budget, session.paceTier(kind: .session) != .early,
+          let rate = session.burnRatePerHour, rate > 0,
+          let resetIn = session.timeUntilReset else { return nil }
+    let runsOutIn = budget / rate * 3600
+    return runsOutIn < resetIn ? runsOutIn : nil
+}
+
 /// What the 5-hour and weekly windows are worth in each other, measured from the recorded history.
 struct WeeklyConversion {
     /// Weekly percentage points per 5-hour percentage point over the last 7 days.

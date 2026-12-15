@@ -46,6 +46,15 @@ struct Recommender {
     /// When the user actually works. Lets a session that would only run out (or reset)
     /// during their off-hours stop shouting — you can't feel a wall you hit while asleep.
     var activity: ActivityProfile = .empty
+    /// 5h points the weekly quota still covers, when it is the binding limit (see
+    /// `weeklyLimitedSessionPoints`). Lets the weekly verdict use the current 5h pace.
+    var weeklyLimitedSessionBudget: Double? = nil
+
+    /// When the weekly quota runs out first at the current 5h pace, the same moment the chart
+    /// marks "7d out". Nil while the weekly limit does not bind.
+    private var weeklyRunOut: TimeInterval? {
+        weeklyRunsOutIn(session: snapshot.session, budget: weeklyLimitedSessionBudget)
+    }
 
     func recommend() -> Recommendation {
         let sessionRec = evalSession(snapshot.session)
@@ -105,7 +114,11 @@ struct Recommender {
             let onlyModelsCausedHigh = modelRec?.urgency == .high
                 && sessionRec.urgency < .high
                 && (weeklyRec?.urgency ?? .low) < .high
-            if onlyModelsCausedHigh {
+            if let runOut = weeklyRunOut {
+                // The weekly quota stops the session before its own 100 %, so a session
+                // headline would name a wall the user never reaches.
+                headline = "Weekly runs out in \(formatDuration(runOut)) at this 5h pace — ease off"
+            } else if onlyModelsCausedHigh {
                 headline = "\(scopedModelName) weekly running low"
             } else if sessionRec.urgency == .high {
                 if newPaceUI, snapshot.session.remainingPercent < 5,
@@ -228,7 +241,15 @@ struct Recommender {
         return WindowEval(urgency: .low, line: "Session: \(pct(remaining)) left · resets in \(formatDuration(resetIn))")
     }
 
+    /// The weekly verdict at the week's own pace, raised to high when the current 5h pace spends
+    /// the rest of the weekly quota before the 5h window resets.
     private func evalWeekly(_ w: RateWindow, label: String) -> WindowEval {
+        let own = evalWeeklyOwnPace(w, label: label)
+        guard let runOut = weeklyRunOut, own.urgency <= .high else { return own }
+        return WindowEval(urgency: .high, line: "\(label): runs out in \(formatDuration(runOut)) at the current 5h pace")
+    }
+
+    private func evalWeeklyOwnPace(_ w: RateWindow, label: String) -> WindowEval {
         let remaining = w.remainingPercent
         let resetIn = w.timeUntilReset ?? .infinity
         let tier = w.paceTier(kind: .weekly)

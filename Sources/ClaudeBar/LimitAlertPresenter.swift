@@ -12,6 +12,8 @@ struct LimitAlertEntry: Identifiable {
     let window: RateWindow
     let resetsAt: Date
     let weeklyLimitedSessionBudget: Double?
+    /// When the weekly quota runs out first at the current 5h pace; nil while it does not bind.
+    var weeklyRunsOutIn: TimeInterval? = nil
 }
 
 /// Last-resort, impossible-to-miss escalation above the standard notification banner:
@@ -99,6 +101,7 @@ final class LimitAlertPresenter: NSObject {
             specs.append((.scopedWeekly, title, scoped, Self.weeklyThreshold))
         }
 
+        let weeklyRunOut = weeklyRunsOutIn(session: snapshot.session, budget: weeklyLimitedSessionBudget)
         return specs.compactMap { spec in
             // A window with no known reset time can neither be dedup'd nor recovered from —
             // same guard as RateWindow.paceTier.
@@ -109,7 +112,8 @@ final class LimitAlertPresenter: NSObject {
                 title: spec.title,
                 window: spec.window,
                 resetsAt: resetsAt,
-                weeklyLimitedSessionBudget: spec.scope == .weekly ? weeklyLimitedSessionBudget : nil
+                weeklyLimitedSessionBudget: spec.scope == .weekly ? weeklyLimitedSessionBudget : nil,
+                weeklyRunsOutIn: spec.scope == .scopedWeekly ? nil : weeklyRunOut
             )
         }
     }

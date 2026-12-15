@@ -25,7 +25,8 @@ struct MenuView: View {
                     window: snap.session,
                     icon: "clock.fill",
                     kind: .session,
-                    weeklyLimitAt: weeklyBudget.map { snap.session.usedPercent + $0 }
+                    weeklyLimitAt: weeklyBudget.map { snap.session.usedPercent + $0 },
+                    weeklyRunOut: weeklyRunsOutIn(session: snap.session, budget: weeklyBudget)
                 )
                 if let points = weeklyBudget {
                     WeeklySessionBudgetText(points: points)
@@ -115,12 +116,13 @@ struct MenuView: View {
 
     @ViewBuilder
     private func windowRow(
-        title: String, window: RateWindow, icon: String, kind: WindowKind, weeklyLimitAt: Double? = nil
+        title: String, window: RateWindow, icon: String, kind: WindowKind, weeklyLimitAt: Double? = nil,
+        weeklyRunOut: TimeInterval? = nil
     ) -> some View {
         if newPaceUI {
-            paceRow(title: title, window: window, icon: icon, kind: kind, weeklyLimitAt: weeklyLimitAt)
+            paceRow(title: title, window: window, icon: icon, kind: kind, weeklyLimitAt: weeklyLimitAt, weeklyRunOut: weeklyRunOut)
         } else {
-            legacyRow(title: title, window: window, icon: icon, weeklyLimitAt: weeklyLimitAt)
+            legacyRow(title: title, window: window, icon: icon, weeklyLimitAt: weeklyLimitAt, weeklyRunOut: weeklyRunOut)
         }
     }
 
@@ -142,7 +144,8 @@ struct MenuView: View {
     // MARK: - New pace UI
 
     private func paceRow(
-        title: String, window: RateWindow, icon: String, kind: WindowKind, weeklyLimitAt: Double?
+        title: String, window: RateWindow, icon: String, kind: WindowKind, weeklyLimitAt: Double?,
+        weeklyRunOut: TimeInterval?
     ) -> some View {
         let tier = window.paceTier(kind: kind)
         return VStack(alignment: .leading, spacing: 6) {
@@ -173,7 +176,7 @@ struct MenuView: View {
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                     Spacer()
-                    forecastText(window: window, tier: tier, kind: kind)
+                    forecastText(window: window, tier: tier, kind: kind, weeklyRunOut: weeklyRunOut)
                         .lineLimit(1)
                         .layoutPriority(1)
                 }
@@ -308,9 +311,14 @@ struct MenuView: View {
     }
 
     @ViewBuilder
-    private func forecastText(window: RateWindow, tier: PaceTier, kind: WindowKind) -> some View {
+    private func forecastText(window: RateWindow, tier: PaceTier, kind: WindowKind, weeklyRunOut: TimeInterval?) -> some View {
         let caption = Font.system(size: 10)
-        if kind == .session, sessionLateHint(window),
+        if let weeklyRunOut {
+            // The weekly quota stops this session first — the chart's "7d out" moment.
+            Text("Weekly runs out in \(formatDuration(weeklyRunOut))")
+                .font(caption)
+                .foregroundColor(.orange)
+        } else if kind == .session, sessionLateHint(window),
            let left = window.projectedLeftAtReset, let resetIn = window.timeUntilReset {
             Text("~\(Int(left.rounded()))% expires in \(formatDuration(resetIn)) — go big")
                 .font(caption)
@@ -377,7 +385,9 @@ struct MenuView: View {
 
     // MARK: - Legacy row
 
-    private func legacyRow(title: String, window: RateWindow, icon: String, weeklyLimitAt: Double?) -> some View {
+    private func legacyRow(
+        title: String, window: RateWindow, icon: String, weeklyLimitAt: Double?, weeklyRunOut: TimeInterval?
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -424,7 +434,12 @@ struct MenuView: View {
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                     Spacer()
-                    if let projected = window.projectedUsageAtReset {
+                    if let weeklyRunOut {
+                        // The weekly quota stops this session before the reset this caption projects to.
+                        Text("Weekly runs out in \(formatDuration(weeklyRunOut))")
+                            .font(.system(size: 10))
+                            .foregroundColor(.orange)
+                    } else if let projected = window.projectedUsageAtReset {
                         let atReset = max(0, Int((100.0 - projected).rounded()))
                         Text("~\(atReset)% left at reset")
                             .font(.system(size: 10))

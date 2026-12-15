@@ -43,7 +43,7 @@ struct LimitAlertView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(entry.title)
                 .font(.system(size: 12, weight: .medium))
-            Text(detailLine(entry.window))
+            Text(detailLine(entry.window, weeklyRunsOutIn: entry.weeklyRunsOutIn))
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
             if let points = entry.weeklyLimitedSessionBudget {
@@ -52,12 +52,16 @@ struct LimitAlertView: View {
         }
     }
 
-    private func detailLine(_ window: RateWindow) -> String {
+    private func detailLine(_ window: RateWindow, weeklyRunsOutIn: TimeInterval?) -> String {
         var parts = [String(format: "%.0f%% left", window.remainingPercent)]
         if let resetIn = window.timeUntilReset {
             parts.append("resets in \(formatDuration(resetIn))")
         }
-        if let exhaustion = window.timeToExhaustion {
+        // The weekly quota running out first at the current 5h pace is the earlier, real wall:
+        // the same moment the menu and the chart name.
+        if let weeklyRunsOutIn, weeklyRunsOutIn < (window.timeToExhaustion ?? .infinity) {
+            parts.append("weekly runs out in ~\(formatDuration(weeklyRunsOutIn)) at this 5h pace")
+        } else if let exhaustion = window.timeToExhaustion {
             parts.append("at this rate: ~\(formatDuration(exhaustion)) left")
         }
         return parts.joined(separator: " · ")

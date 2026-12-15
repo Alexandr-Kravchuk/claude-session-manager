@@ -359,7 +359,7 @@ final class UsageStore: ObservableObject {
     }
 
     var recommendation: Recommendation? {
-        snapshot.map { Recommender(snapshot: $0, newPaceUI: newPaceUIEnabled, activity: activity).recommend() }
+        snapshot.map { Recommender(snapshot: $0, newPaceUI: newPaceUIEnabled, activity: activity, weeklyLimitedSessionBudget: weeklyLimitedSessionBudget).recommend() }
     }
 
     /// The displayed snapshot is older than the staleness threshold, so its
@@ -434,7 +434,7 @@ final class UsageStore: ObservableObject {
         guard let snap = snapshot, !isStale, recoveryText(for: snap.session) == nil else {
             return [MenuBarItem(id: "status", symbol: menuBarIcon, color: statusColor, text: menuBarText)]
         }
-        let urgencies = Recommender(snapshot: snap, newPaceUI: newPaceUIEnabled, activity: activity).windowUrgencies()
+        let urgencies = Recommender(snapshot: snap, newPaceUI: newPaceUIEnabled, activity: activity, weeklyLimitedSessionBudget: weeklyLimitedSessionBudget).windowUrgencies()
         var items = [MenuBarItem(
             id: "5h",
             symbol: urgencies.session.statusSymbol,
