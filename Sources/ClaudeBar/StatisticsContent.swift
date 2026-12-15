@@ -548,8 +548,10 @@ private struct BurnChartView: View {
         var result: [(start: Date, end: Date, level: Double)] = []
         var start = sessionReset
         while start < weeklyReset, result.count < 12 {
-            let weeklyAtStart = min(100, weekly.usedPercent + perHour * start.timeIntervalSince(now) / 3600)
-            let level = max(0, (100 - weeklyAtStart) / conversion.weeklyPerSession)
+            let weeklyAtStart = weekly.usedPercent + perHour * start.timeIntervalSince(now) / 3600
+            // Weekly usage only rises along the pace, so once it reaches 100 every later window is empty.
+            if weeklyAtStart >= 100 { break }
+            let level = (100 - weeklyAtStart) / conversion.weeklyPerSession
             if level < 100 {
                 result.append((start, min(start.addingTimeInterval(window), weeklyReset), level))
             }
@@ -558,11 +560,11 @@ private struct BurnChartView: View {
         return result
     }
 
-    /// The first later window's ceiling, written out so the dashes on the chart have a figure to check.
+    /// The next window the 7d quota caps, written out so the dashes on the chart have a figure to check.
     private var ceilingLine: String? {
-        guard let first = futureWeeklyCeilings.first else { return nil }
-        let level = Int(first.level.rounded())
-        return "Next 5h window: 7d ceiling ≈\(level)% of 5h, \(stamp(first.start))–\(stamp(first.end))"
+        guard isShortRange, let next = futureWeeklyCeilings.first else { return nil }
+        let level = Int(next.level.rounded())
+        return "Next capped 5h window: 7d ceiling ≈\(level)% of 5h, \(stamp(next.start))–\(stamp(next.end))"
     }
 
     /// The forecasts the chart actually draws. On 14d/30d a 5-hour window is a fraction of a
