@@ -538,8 +538,9 @@ private struct BurnChartView: View {
     /// Later 5-hour windows, each with the 5-hour level at which the weekly quota runs out inside it.
     /// The weekly quota is projected at the current 5-hour pace through the observed conversion, so a
     /// window starts from whatever weekly quota the windows before it leave behind. Windows whose
-    /// level reaches 100 % are left out: the weekly quota does not bind there.
-    private var futureWeeklyCeilings: [(start: Date, end: Date, level: Double)] {
+    /// level reaches 100 % are left out: the weekly quota does not bind there. `reached` says whether
+    /// the window's own 5h usage at the current pace climbs to its ceiling — the ceiling is active.
+    private var futureWeeklyCeilings: [(start: Date, end: Date, level: Double, reached: Bool)] {
         guard let snapshot, let weekly = snapshot.weekly, let weeklyReset = weekly.resetsAt,
               let sessionReset = snapshot.session.resetsAt, sessionReset > nowAnchor,
               let conversion, conversion.weeklyPerSession > 0,
@@ -548,7 +549,7 @@ private struct BurnChartView: View {
         let perHour = rate * conversion.weeklyPerSession
         let now = nowAnchor
         let window: TimeInterval = 5 * 3600
-        var result: [(start: Date, end: Date, level: Double)] = []
+        var result: [(start: Date, end: Date, level: Double, reached: Bool)] = []
         var start = sessionReset
         while start < weeklyReset, result.count < 12 {
             let weeklyAtStart = weekly.usedPercent + perHour * start.timeIntervalSince(now) / 3600
@@ -556,7 +557,9 @@ private struct BurnChartView: View {
             if weeklyAtStart >= 100 { break }
             let level = (100 - weeklyAtStart) / conversion.weeklyPerSession
             if level < 100 {
-                result.append((start, min(start.addingTimeInterval(window), weeklyReset), level))
+                let end = min(start.addingTimeInterval(window), weeklyReset)
+                let usage = rate * end.timeIntervalSince(start) / 3600
+                result.append((start, end, level, usage >= level))
             }
             start = start.addingTimeInterval(window)
         }
@@ -565,10 +568,23 @@ private struct BurnChartView: View {
 
     /// The next window the 7d quota caps, written out so the dashes on the chart have a figure to check.
     private var ceilingLine: String? {
-        guard isShortRange, let next = futureWeeklyCeilings.first else { return nil }
-        let level = Int(next.level.rounded())
-        return "Next capped 5h window: 7d ceiling ≈\(level)% of 5h, \(stamp(next.start))–\(stamp(next.end))"
-            + " · assumes the current 5h pace holds and a new window starts at each reset"
+        let ceilings = futureWeeklyCeilings
+        guard isShortRange, let next = ceilings.first else { return nil }
+        var text = "Next capped 5h window: 7d ceiling ≈\(Int(next.level.rounded()))% of 5h, \(stamp(next.start))–\(stamp(next.end))"
+        if next.reached {
+            text += ", reached at this pace"
+        } else if let reached = ceilings.first(where: { $0.reached }) {
+            text += ", not reached at this pace; first reached \(stamp(reached.start))–\(stamp(reached.end)) at ≈\(Int(reached.level.rounded()))%"
+        } else {
+            text += ", not reached at this pace"
+        }
+        return text + " · faint = not reached · assumes the current 5h pace holds and a new window starts at each reset"
+    }
+
+    /// The current window's 7d threshold is active when the 5h forecast reaches it: the forecast
+    /// is then cut there, the same condition that marks "7d out".
+    private var currentThresholdReached: Bool {
+        forecasts.contains { $0.cappedByWeekly }
     }
 
     /// The forecasts the chart actually draws. On 14d/30d a 5-hour window is a fraction of a
@@ -1032,17 +1048,23 @@ private struct BurnChartView: View {
             let end = min(domainEnd, sessionReset, weeklyReset)
             if start < end {
                 let percent = snapshot.session.usedPercent + weeklyLimitedSessionBudget
+                // Active when the 5h forecast actually climbs to the threshold; otherwise it is a
+                // limit this window will not meet at the current pace, drawn faint.
+                let active = weeklyLimitedSessionBudget == 0 || currentThresholdReached
                 RuleMark(
                     xStart: .value("Start", start),
                     xEnd: .value("End", end),
                     y: .value("5h threshold for 7d exhaustion", percent)
                 )
-                .foregroundStyle(Color.orange)
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+                .foregroundStyle(Color.orange.opacity(active ? 1 : 0.4))
+                .lineStyle(StrokeStyle(lineWidth: active ? 1.5 : 1, dash: [2, 3]))
                 .annotation(position: percent >= 90 ? .bottom : .top, spacing: 4) {
                     Text(weeklyLimitedSessionBudget == 0
                         ? "7d already exhausted"
-                        : "7d runs out at ≈\(Int(percent.rounded()))% of 5h")
+                        : active
+                            ? "7d runs out at ≈\(Int(percent.rounded()))% of 5h"
+                            : "7d limit at ≈\(Int(percent.rounded()))% of 5h · not reached at this pace")
+                        .foregroundColor(active ? .primary : .secondary)
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
@@ -1058,20 +1080,21 @@ private struct BurnChartView: View {
     private var futureWeeklyCeilingMarks: some ChartContent {
         if isShortRange {
             ForEach(Array(futureWeeklyCeilings.enumerated()), id: \.offset) { index, ceiling in
+                // Faint where the window's 5h usage at the current pace stays below its ceiling.
                 LineMark(
                     x: .value("Time", ceiling.start),
                     y: .value("7d ceiling %", ceiling.level),
                     series: .value("Window", "ceiling-\(index)")
                 )
-                .foregroundStyle(Color.orange.opacity(0.75))
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+                .foregroundStyle(Color.orange.opacity(ceiling.reached ? 0.85 : 0.45))
+                .lineStyle(StrokeStyle(lineWidth: ceiling.reached ? 1.5 : 1, dash: [2, 3]))
                 LineMark(
                     x: .value("Time", ceiling.end),
                     y: .value("7d ceiling %", ceiling.level),
                     series: .value("Window", "ceiling-\(index)")
                 )
-                .foregroundStyle(Color.orange.opacity(0.75))
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+                .foregroundStyle(Color.orange.opacity(ceiling.reached ? 0.85 : 0.45))
+                .lineStyle(StrokeStyle(lineWidth: ceiling.reached ? 1.5 : 1, dash: [2, 3]))
             }
         }
     }

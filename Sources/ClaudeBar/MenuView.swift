@@ -127,16 +127,19 @@ struct MenuView: View {
     }
 
     @ViewBuilder
-    private func weeklyLimitMarker(at usedPercent: Double?, barWidth: CGFloat) -> some View {
+    /// `reached`: the 5h forecast climbs to the marker before the window resets, so the weekly
+    /// limit is the wall this session meets; otherwise the marker is drawn faint, like on the chart.
+    private func weeklyLimitMarker(at usedPercent: Double?, reached: Bool, barWidth: CGFloat) -> some View {
         if let usedPercent {
             let barPercent = fillBars ? usedPercent : 100 - usedPercent
             let markerWidth: CGFloat = 3
             let x = barWidth * barPercent / 100 - markerWidth / 2
             Capsule()
-                .fill(Color.orange)
+                .fill(Color.orange.opacity(reached ? 1 : 0.4))
                 .frame(width: markerWidth, height: 9)
                 .offset(x: max(0, min(barWidth - markerWidth, x)))
-                .help("Estimated weekly limit at ≈\(Int(usedPercent.rounded()))% of 5h used")
+                .help("Estimated weekly limit at ≈\(Int(usedPercent.rounded()))% of 5h used"
+                    + (reached ? " — reached at this pace" : " — not reached at this pace"))
                 .accessibilityHidden(true)
         }
     }
@@ -165,7 +168,7 @@ struct MenuView: View {
                     .foregroundColor(.primary)
             }
 
-            paceBar(window: window, tier: tier, kind: kind, weeklyLimitAt: weeklyLimitAt)
+            paceBar(window: window, tier: tier, kind: kind, weeklyLimitAt: weeklyLimitAt, weeklyLimitReached: weeklyRunOut != nil)
 
             if let resetIn = window.timeUntilReset {
                 HStack(spacing: 4) {
@@ -214,7 +217,7 @@ struct MenuView: View {
     /// Bullet-style bar: neutral base fill, a tier-colored band for the gap between
     /// the fill edge and the even-pace caret, and the caret itself. Geometry is shared
     /// by both fill modes: `a` is the fill edge, `b` the even-pace position.
-    private func paceBar(window: RateWindow, tier: PaceTier, kind: WindowKind, weeklyLimitAt: Double?) -> some View {
+    private func paceBar(window: RateWindow, tier: PaceTier, kind: WindowKind, weeklyLimitAt: Double?, weeklyLimitReached: Bool) -> some View {
         GeometryReader { geo in
             let width = geo.size.width
             let fillEdge = min(100.0, max(0.0, fillBars ? window.usedPercent : window.remainingPercent))
@@ -280,7 +283,7 @@ struct MenuView: View {
                         .fill(Color.secondary.opacity(0.45))
                         .frame(width: width * fillEdge / 100, height: 6)
                 }
-                weeklyLimitMarker(at: weeklyLimitAt, barWidth: width)
+                weeklyLimitMarker(at: weeklyLimitAt, reached: weeklyLimitReached, barWidth: width)
             }
             .animation(.easeInOut(duration: 0.4), value: window.remainingPercent)
         }
@@ -420,7 +423,7 @@ struct MenuView: View {
                             .offset(x: max(0, min(geo.size.width - 2, markerX - 1)))
                             .animation(.easeInOut(duration: 0.4), value: markerX)
                     }
-                    weeklyLimitMarker(at: weeklyLimitAt, barWidth: geo.size.width)
+                    weeklyLimitMarker(at: weeklyLimitAt, reached: weeklyRunOut != nil, barWidth: geo.size.width)
                 }
             }
             .frame(height: 9)
