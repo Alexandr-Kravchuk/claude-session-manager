@@ -532,6 +532,39 @@ private struct BurnChartView: View {
         return String(format: "7d left ≈ %.1f full 5h windows at an average window of %.0f%%", windows, peak)
     }
 
+    /// Later 5-hour windows, each with the 5-hour level at which the weekly quota runs out inside it.
+    /// The weekly quota is projected at the current 5-hour pace through the observed conversion, so a
+    /// window starts from whatever weekly quota the windows before it leave behind. Windows whose
+    /// level reaches 100 % are left out: the weekly quota does not bind there.
+    private var futureWeeklyCeilings: [(start: Date, end: Date, level: Double)] {
+        guard let snapshot, let weekly = snapshot.weekly, let weeklyReset = weekly.resetsAt,
+              let sessionReset = snapshot.session.resetsAt, sessionReset > nowAnchor,
+              let conversion, conversion.weeklyPerSession > 0,
+              let rate = snapshot.session.burnRatePerHour,
+              snapshot.session.paceTier(kind: .session) != .early else { return [] }
+        let perHour = rate * conversion.weeklyPerSession
+        let now = nowAnchor
+        let window: TimeInterval = 5 * 3600
+        var result: [(start: Date, end: Date, level: Double)] = []
+        var start = sessionReset
+        while start < weeklyReset, result.count < 12 {
+            let weeklyAtStart = min(100, weekly.usedPercent + perHour * start.timeIntervalSince(now) / 3600)
+            let level = max(0, (100 - weeklyAtStart) / conversion.weeklyPerSession)
+            if level < 100 {
+                result.append((start, min(start.addingTimeInterval(window), weeklyReset), level))
+            }
+            start = start.addingTimeInterval(window)
+        }
+        return result
+    }
+
+    /// The first later window's ceiling, written out so the dashes on the chart have a figure to check.
+    private var ceilingLine: String? {
+        guard let first = futureWeeklyCeilings.first else { return nil }
+        let level = Int(first.level.rounded())
+        return "Next 5h window: 7d ceiling ≈\(level)% of 5h, \(stamp(first.start))–\(stamp(first.end))"
+    }
+
     /// The forecasts the chart actually draws. On 14d/30d a 5-hour window is a fraction of a
     /// percent of the chart's width: the session projection collapses to a vertical tick and its
     /// label spills off the plot onto the axis — the same reason `isShortRange` withholds the
@@ -710,6 +743,7 @@ private struct BurnChartView: View {
             latestPointMarks
             forecastMarks
             weeklyPaceMarks
+            futureWeeklyCeilingMarks
             finishLineMarks
             nowDividerMark
             weeklySessionThresholdMark
@@ -1012,6 +1046,30 @@ private struct BurnChartView: View {
         }
     }
 
+    /// The 7d ceiling of each later 5-hour window, as an orange dashed segment across that window.
+    /// Only on the short ranges, where a 5-hour window is wide enough to read.
+    @ChartContentBuilder
+    private var futureWeeklyCeilingMarks: some ChartContent {
+        if isShortRange {
+            ForEach(Array(futureWeeklyCeilings.enumerated()), id: \.offset) { index, ceiling in
+                LineMark(
+                    x: .value("Time", ceiling.start),
+                    y: .value("7d ceiling %", ceiling.level),
+                    series: .value("Window", "ceiling-\(index)")
+                )
+                .foregroundStyle(Color.orange.opacity(0.75))
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+                LineMark(
+                    x: .value("Time", ceiling.end),
+                    y: .value("7d ceiling %", ceiling.level),
+                    series: .value("Window", "ceiling-\(index)")
+                )
+                .foregroundStyle(Color.orange.opacity(0.75))
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+            }
+        }
+    }
+
     /// The weekly line at the 5-hour pace. Dotted, so it reads as a scenario beside the solid recorded
     /// line and the dashed API forecast.
     @ChartContentBuilder
@@ -1119,6 +1177,16 @@ private struct BurnChartView: View {
                         },
                         "Forecast at the current pace"
                     )
+                    if isShortRange, !futureWeeklyCeilings.isEmpty {
+                        legendItem(
+                            HStack(spacing: 2) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    Capsule().fill(Color.orange).frame(width: 3, height: 2)
+                                }
+                            },
+                            "7d ceiling (later 5h)"
+                        )
+                    }
                     if !weeklyAtSessionPace.isEmpty {
                         legendItem(
                             HStack(spacing: 2) {
@@ -1142,7 +1210,7 @@ private struct BurnChartView: View {
     /// the run-out time on the chart has a written figure to be checked against.
     @ViewBuilder
     private var forecastSummary: some View {
-        if !forecasts.isEmpty || conversionLine != nil {
+        if !forecasts.isEmpty || conversionLine != nil || ceilingLine != nil {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(forecasts) { forecast in
                     HStack(spacing: 6) {
@@ -1160,6 +1228,9 @@ private struct BurnChartView: View {
                 }
                 if let headroomLine {
                     Text(headroomLine).font(.system(size: 11)).foregroundColor(.secondary)
+                }
+                if let ceilingLine {
+                    Text(ceilingLine).font(.system(size: 11)).foregroundColor(.secondary)
                 }
             }
         }
