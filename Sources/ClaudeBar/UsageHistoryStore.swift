@@ -145,8 +145,44 @@ func weeklyLimitedSessionPoints(snapshot: UsageSnapshot, samples: [UsageSample],
     return points < snapshot.session.remainingPercent ? points : nil
 }
 
-private func weeklyPointsPerSessionPoint(samples: [UsageSample], asOf: Date) -> Double? {
+/// What the 5-hour and weekly windows are worth in each other, measured from the recorded history.
+struct WeeklyConversion {
+    /// Weekly percentage points per 5-hour percentage point over the last 7 days.
+    let weeklyPerSession: Double
+    /// Lowest and highest estimate from the two halves of the same week, when both can be measured.
+    let halfWeekRange: ClosedRange<Double>?
+    /// Mean peak of the completed 5-hour windows in the same week.
+    let averageWindowPeak: Double?
+}
+
+func conversionBetweenWindows(samples: [UsageSample], asOf: Date) -> WeeklyConversion? {
+    let week: TimeInterval = 7 * 86400
+    let half = week / 2
+    guard let whole = weeklyPointsPerSessionPoint(samples: samples, asOf: asOf, window: week) else { return nil }
+    var range: ClosedRange<Double>?
+    if let early = weeklyPointsPerSessionPoint(samples: samples, asOf: asOf - half, window: half),
+       let late = weeklyPointsPerSessionPoint(samples: samples, asOf: asOf, window: half) {
+        range = min(early, late)...max(early, late)
+    }
+    return WeeklyConversion(weeklyPerSession: whole, halfWeekRange: range,
+                            averageWindowPeak: averageCompletedPeak(samples: samples, asOf: asOf))
+}
+
+/// Mean peak of the 5-hour windows that reset within the last 7 days. A reset is a drop in the
+/// session percentage from at least 5 %, the same rule `sessionWindows` applies.
+private func averageCompletedPeak(samples: [UsageSample], asOf: Date) -> Double? {
     let cutoff = asOf.addingTimeInterval(-7 * 86400)
+    var peaks: [Double] = []
+    for (before, after) in zip(samples, samples.dropFirst())
+    where before.date >= cutoff && after.date <= asOf && after.session < before.session && before.session >= 5 {
+        peaks.append(before.session)
+    }
+    guard !peaks.isEmpty else { return nil }
+    return peaks.reduce(0, +) / Double(peaks.count)
+}
+
+func weeklyPointsPerSessionPoint(samples: [UsageSample], asOf: Date, window: TimeInterval = 7 * 86400) -> Double? {
+    let cutoff = asOf.addingTimeInterval(-window)
     var sessionPoints = 0.0
     var weeklyPoints = 0.0
     var weeklyIncreases = 0
@@ -172,8 +208,14 @@ private func weeklyPointsPerSessionPoint(samples: [UsageSample], asOf: Date) -> 
     return weeklyPoints / sessionPoints
 }
 
+/// The endpoint derives each reset time from the request's own clock, so one window comes back
+/// with a reset that drifts by milliseconds between fetches. Exact equality would reject nearly
+/// every interval, which is why the tolerance is needed: real window boundaries are hours apart.
+private let resetTolerance: TimeInterval = 120
+
 private func staysInWindow(_ previousReset: Date?, _ currentReset: Date?, at date: Date) -> Bool {
     // Legacy samples can only use the nondecreasing counter check above.
     guard let previousReset else { return true }
-    return previousReset > date && (currentReset == nil || currentReset == previousReset)
+    guard let currentReset else { return previousReset > date }
+    return previousReset > date && abs(currentReset.timeIntervalSince(previousReset)) <= resetTolerance
 }

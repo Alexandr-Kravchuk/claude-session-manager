@@ -9,6 +9,7 @@ struct StatisticsContent: View {
     let snapshot: UsageSnapshot?
     let lastUpdated: Date?
     let weeklyLimitedSessionBudget: Double?
+    let conversion: WeeklyConversion?
     let openCount: Int
 
     @State private var tab: StatisticsTab = .usage
@@ -104,6 +105,7 @@ struct StatisticsContent: View {
                         samples: chartSamples,
                         snapshot: snapshot,
                         weeklyLimitedSessionBudget: weeklyLimitedSessionBudget,
+                        conversion: conversion,
                         range: range,
                         chartHeight: chartHeight
                     )
@@ -358,6 +360,7 @@ private struct BurnChartView: View {
     let samples: [UsageSample]        // decimated to the range's density; full retained history
     let snapshot: UsageSnapshot?
     let weeklyLimitedSessionBudget: Double?
+    let conversion: WeeklyConversion?
     let range: HistoryRange
     let chartHeight: CGFloat
 
@@ -458,9 +461,75 @@ private struct BurnChartView: View {
         guard let snapshot else { return [] }
         let anchor = nowAnchor
         return [
-            burnForecast(series: "Session (5h)", window: snapshot.session, kind: .session, now: anchor),
+            burnForecast(series: "Session (5h)", window: snapshot.session, kind: .session, now: anchor).map(cappedByWeekly),
             snapshot.weekly.flatMap { burnForecast(series: "Weekly", window: $0, kind: .weekly, now: anchor) }
         ].compactMap { $0 }
+    }
+
+    /// The 5-hour line stops where the weekly quota runs out: from there the session quota is no
+    /// longer the limit, so the line goes flat instead of climbing on to 100 %. Applies only while
+    /// the weekly quota is the binding limit, the same condition as the orange threshold.
+    private func cappedByWeekly(_ forecast: BurnForecast) -> BurnForecast {
+        guard let snapshot, let budget = weeklyLimitedSessionBudget else { return forecast }
+        let level = snapshot.session.usedPercent + budget
+        guard level < 100, let crossing = crossingDate(of: level, in: forecast.points) else { return forecast }
+        var points = forecast.points.filter { $0.0 < crossing }
+        points.append((crossing, level))
+        if crossing < forecast.resetsAt { points.append((forecast.resetsAt, level)) }
+        return BurnForecast(
+            series: forecast.series, points: points, exhaustsAt: crossing, resetsAt: forecast.resetsAt,
+            percentAtReset: level, timeToExhaust: crossing.timeIntervalSince(nowAnchor),
+            paceKnown: forecast.paceKnown, cappedByWeekly: true
+        )
+    }
+
+    /// First moment the polyline reaches `level`, interpolated between its points.
+    private func crossingDate(of level: Double, in points: [(Date, Double)]) -> Date? {
+        guard let first = points.first else { return nil }
+        if first.1 >= level { return first.0 }
+        for (from, to) in zip(points, points.dropFirst()) where to.1 >= level {
+            let rise = to.1 - from.1
+            guard rise > 0 else { return to.0 }
+            let fraction = (level - from.1) / rise
+            return from.0.addingTimeInterval(to.0.timeIntervalSince(from.0) * fraction)
+        }
+        return nil
+    }
+
+    /// The weekly line if the 5-hour window keeps its average burn: the weekly percentage grows at
+    /// the observed conversion rate times the 5-hour burn rate, and stops at 100 %. Empty while
+    /// there is no trustworthy 5-hour pace or no conversion yet.
+    private var weeklyAtSessionPace: [(Date, Double)] {
+        guard let snapshot, let weekly = snapshot.weekly, let resetsAt = weekly.resetsAt,
+              let conversion, let rate = snapshot.session.burnRatePerHour,
+              snapshot.session.paceTier(kind: .session) != .early else { return [] }
+        let perHour = rate * conversion.weeklyPerSession
+        let start = nowAnchor
+        let used = min(100, weekly.usedPercent)
+        guard perHour > 0, used < 100, resetsAt > start else { return [] }
+        let hitsLimit = start.addingTimeInterval((100 - used) / perHour * 3600)
+        if hitsLimit < resetsAt { return [(start, used), (hitsLimit, 100), (resetsAt, 100)] }
+        let atReset = used + perHour * resetsAt.timeIntervalSince(start) / 3600
+        return [(start, used), (resetsAt, min(100, atReset))]
+    }
+
+    /// The exchange rate in plain numbers, with its spread across the two halves of the week.
+    private var conversionLine: String? {
+        guard let conversion, conversion.weeklyPerSession > 0 else { return nil }
+        var text = String(format: "Conversion: 1%% of 7d ≈ %.1f%% of 5h", 1 / conversion.weeklyPerSession)
+        if let range = conversion.halfWeekRange {
+            text += String(format: ", %.1f–%.1f across the two halves of the week", 1 / range.upperBound, 1 / range.lowerBound)
+        }
+        return text + " · all models"
+    }
+
+    /// Weekly headroom counted in whole 5-hour windows, at the average size of a completed window.
+    private var headroomLine: String? {
+        guard let conversion, conversion.weeklyPerSession > 0,
+              let peak = conversion.averageWindowPeak, peak > 0,
+              let weekly = snapshot?.weekly else { return nil }
+        let windows = weekly.remainingPercent / conversion.weeklyPerSession / peak
+        return String(format: "7d left ≈ %.1f full 5h windows at an average window of %.0f%%", windows, peak)
     }
 
     /// The forecasts the chart actually draws. On 14d/30d a 5-hour window is a fraction of a
@@ -640,6 +709,7 @@ private struct BurnChartView: View {
             overRateMarks
             latestPointMarks
             forecastMarks
+            weeklyPaceMarks
             finishLineMarks
             nowDividerMark
             weeklySessionThresholdMark
@@ -942,6 +1012,21 @@ private struct BurnChartView: View {
         }
     }
 
+    /// The weekly line at the 5-hour pace. Dotted, so it reads as a scenario beside the solid recorded
+    /// line and the dashed API forecast.
+    @ChartContentBuilder
+    private var weeklyPaceMarks: some ChartContent {
+        ForEach(Array(weeklyAtSessionPace.enumerated()), id: \.offset) { _, point in
+            LineMark(
+                x: .value("Time", point.0),
+                y: .value("Used %", point.1),
+                series: .value("Window", "weekly-at-session-pace")
+            )
+            .foregroundStyle(Color.green.opacity(0.85))
+            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [2, 3]))
+        }
+    }
+
     /// The finish line itself: a vertical rule where a window is projected to hit 100 %, with the
     /// clock time called out at the crossing.
     @ChartContentBuilder
@@ -951,8 +1036,8 @@ private struct BurnChartView: View {
             RuleMark(x: .value("Runs out", runOut))
                 .foregroundStyle(color(forSeries: forecast.series).opacity(0.55))
                 .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 4]))
-            PointMark(x: .value("Runs out", runOut), y: .value("Used %", 100))
-                .foregroundStyle(color(forSeries: forecast.series))
+            PointMark(x: .value("Runs out", runOut), y: .value("Used %", forecast.cappedByWeekly ? forecast.percentAtReset : 100))
+                .foregroundStyle(forecast.cappedByWeekly ? Color.orange : color(forSeries: forecast.series))
                 .symbol(.diamond)
                 .symbolSize(58)
                 // Each finish line's label sits a row lower than the last, so two windows that
@@ -962,9 +1047,11 @@ private struct BurnChartView: View {
                     // (the macOS 14 overflow-resolution API is off-limits at this deployment
                     // target), and right keeps it off the climbing line, which approaches from
                     // the left. Past the crossing the forecast runs flat along 100 %, well above.
-                    Text("\(forecast.shortName) out \(runOut, format: .dateTime.hour().minute())")
+                    Text(forecast.cappedByWeekly
+                        ? "7d out \(runOut, format: .dateTime.hour().minute())"
+                        : "\(forecast.shortName) out \(runOut, format: .dateTime.hour().minute())")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(color(forSeries: forecast.series))
+                        .foregroundColor(forecast.cappedByWeekly ? Color.orange : color(forSeries: forecast.series))
                 }
         }
     }
@@ -1032,6 +1119,16 @@ private struct BurnChartView: View {
                         },
                         "Forecast at the current pace"
                     )
+                    if !weeklyAtSessionPace.isEmpty {
+                        legendItem(
+                            HStack(spacing: 2) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    Capsule().fill(Color.green).frame(width: 3, height: 2)
+                                }
+                            },
+                            "Weekly at the 5h pace"
+                        )
+                    }
                     legendItem(
                         Rectangle().fill(Color.secondary).frame(width: 1.5, height: 11),
                         "Projected run-out (◆ = hits 100 %)"
@@ -1045,7 +1142,7 @@ private struct BurnChartView: View {
     /// the run-out time on the chart has a written figure to be checked against.
     @ViewBuilder
     private var forecastSummary: some View {
-        if !forecasts.isEmpty {
+        if !forecasts.isEmpty || conversionLine != nil {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(forecasts) { forecast in
                     HStack(spacing: 6) {
@@ -1058,6 +1155,12 @@ private struct BurnChartView: View {
                             .foregroundColor(.secondary)
                     }
                 }
+                if let conversionLine {
+                    Text(conversionLine).font(.system(size: 11)).foregroundColor(.secondary)
+                }
+                if let headroomLine {
+                    Text(headroomLine).font(.system(size: 11)).foregroundColor(.secondary)
+                }
             }
         }
     }
@@ -1068,6 +1171,9 @@ private struct BurnChartView: View {
     }
 
     private func forecastLine(_ forecast: BurnForecast) -> String {
+        if forecast.cappedByWeekly, let runOut = forecast.exhaustsAt {
+            return "\(forecast.series): 7d runs out first at \(stamp(runOut)), holding it at \(Int(forecast.percentAtReset.rounded()))% of 5h."
+        }
         // Matches the menu's "Early" chip: no pace worth trusting yet, so claim nothing beyond
         // where the window resets.
         guard forecast.paceKnown else {
@@ -1443,6 +1549,9 @@ struct BurnForecast: Identifiable {
     /// old, or its tier is still `.early`. The line is then flat at the current level and marks
     /// only where the reset falls, so captions must not present it as a projection.
     let paceKnown: Bool
+    /// True when the weekly quota runs out before this window would: the line is then cut at the
+    /// level where the weekly quota is spent, and `exhaustsAt` marks that moment.
+    var cappedByWeekly: Bool = false
 
     var id: String { series }
 

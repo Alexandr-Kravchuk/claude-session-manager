@@ -374,6 +374,11 @@ final class UsageStore: ObservableObject {
         return weeklyLimitedSessionPoints(snapshot: snapshot, samples: history.samples)
     }
 
+    var weeklyConversion: WeeklyConversion? {
+        guard let snapshot, !isStale else { return nil }
+        return conversionBetweenWindows(samples: history.samples, asOf: snapshot.fetchedAt)
+    }
+
     /// We have data on screen but can't vouch for its freshness — show a warning
     /// rather than a confident health colour.
     var isDegraded: Bool {
