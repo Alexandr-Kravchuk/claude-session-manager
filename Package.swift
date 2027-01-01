@@ -12,6 +12,7 @@ let package = Package(
             name: "ClaudeBar",
             dependencies: [.product(name: "Aptabase", package: "aptabase-swift")],
             path: "Sources/ClaudeBar"
-        )
+        ),
+        .testTarget(name: "ClaudeBarTests", dependencies: ["ClaudeBar"])
     ]
 )

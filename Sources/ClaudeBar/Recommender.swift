@@ -65,7 +65,7 @@ struct Recommender {
             .compactMap { $0 }
             .max() ?? .low
 
-        if newPaceUI, urgency == .low, let weekly = snapshot.weekly,
+        if newPaceUI, urgency == .low, sessionRec.softenedReason == nil, let weekly = snapshot.weekly,
            weekly.paceTier(kind: .weekly) == .idle,
            let left = weekly.projectedLeftAtReset {
             return Recommendation(
@@ -108,7 +108,8 @@ struct Recommender {
                     headline = "Weekly running low"
                 }
             } else {
-                headline = "\(scopedModelName) limit low"
+                headline = newPaceUI && snapshot.scopedWeekly?.paceTier(kind: .weekly) == .hot
+                    ? "\(scopedModelName) weekly pace high" : "\(scopedModelName) limit low"
             }
         case .high:
             let onlyModelsCausedHigh = modelRec?.urgency == .high
@@ -119,13 +120,11 @@ struct Recommender {
                 // headline would name a wall the user never reaches.
                 headline = "Weekly runs out in \(formatDuration(runOut)) at this 5h pace — ease off"
             } else if onlyModelsCausedHigh {
-                headline = "\(scopedModelName) weekly running low"
+                headline = newPaceUI && snapshot.scopedWeekly?.paceTier(kind: .weekly) == .runsOut
+                    ? "\(scopedModelName) weekly pace too high — ease off"
+                    : "\(scopedModelName) weekly running low"
             } else if sessionRec.urgency == .high {
-                if newPaceUI, snapshot.session.remainingPercent < 5,
-                   let resetIn = snapshot.session.timeUntilReset {
-                    // Already exhausted — a future-tense "runs out in…" would be a lie.
-                    headline = "Session exhausted — resets in \(formatDuration(resetIn))"
-                } else if newPaceUI, let runOut = snapshot.session.timeToExhaustion,
+                if newPaceUI, let runOut = snapshot.session.timeToExhaustion,
                    let resetIn = snapshot.session.timeUntilReset, resetIn > runOut {
                     headline = "Session runs out \(formatDuration(resetIn - runOut)) before reset — ease off"
                 } else if let wait = snapshot.session.waitToStabilize {
@@ -137,7 +136,15 @@ struct Recommender {
                 headline = "Slow down — weekly pace too high"
             }
         case .critical:
-            headline = "Stop — limit exhausted"
+            if snapshot.session.remainingPercent == 0 {
+                headline = "Session exhausted"
+            } else if snapshot.weekly?.remainingPercent == 0 {
+                headline = "Weekly limit exhausted"
+            } else if snapshot.scopedWeekly?.remainingPercent == 0 {
+                headline = "\(scopedModelName) weekly limit exhausted"
+            } else {
+                headline = "Stop — limit critically low"
+            }
         }
 
         return Recommendation(
@@ -176,10 +183,12 @@ struct Recommender {
         let resetIn = w.timeUntilReset ?? .infinity
         let tier = w.paceTier(kind: .session)
 
+        if remaining == 0 { return WindowEval(urgency: .critical, line: "Session exhausted") }
+
         // Will exhaust before reset? — but only once the forecast is trustworthy.
         // While the tier is .early the projection is noise on a tiny denominator,
         // and a confident "runs out" headline would contradict the "Early" chip.
-        if tier != .early, let projected = w.projectedUsageAtReset, projected >= 100 {
+        if tier == .runsOut {
             if let rate = w.burnRatePerHour, rate > 0 {
                 let hoursLeft = (100 - w.usedPercent) / rate
                 // If the wall lands in your off-hours, you'll have stopped before you hit
@@ -202,7 +211,7 @@ struct Recommender {
             if resetIn < 15 * 60 {
                 return WindowEval(urgency: .medium, line: "Session nearly empty, resets in \(formatDuration(resetIn))")
             }
-            return WindowEval(urgency: .critical, line: "Session exhausted. Resets in \(formatDuration(resetIn))")
+            return WindowEval(urgency: .critical, line: "Session critically low. Resets in \(formatDuration(resetIn))")
         }
 
         // Pace is high but won't exhaust (projected 85–99%)
@@ -254,11 +263,13 @@ struct Recommender {
         let resetIn = w.timeUntilReset ?? .infinity
         let tier = w.paceTier(kind: .weekly)
 
-        if tier != .early, let projected = w.projectedUsageAtReset {
-            if projected >= 100 {
-                return WindowEval(urgency: .high, line: "\(label): limit will exhaust before reset (pace too high)")
-            }
-            return WindowEval(urgency: .low, line: "\(label): \(pct(remaining)) left · resets in \(formatDuration(resetIn))")
+        if remaining == 0 { return WindowEval(urgency: .critical, line: "\(label): exhausted") }
+        if tier == .runsOut {
+            return WindowEval(urgency: .high, line: "\(label): limit will exhaust before reset (pace too high)")
+        }
+        if tier != .early {
+            let urgency: Urgency = newPaceUI && tier == .hot ? .medium : .low
+            return WindowEval(urgency: urgency, line: "\(label): \(w.remainingLabel) left · resets in \(formatDuration(resetIn))")
         }
 
         // No projection yet — fall back to raw remaining %
@@ -286,6 +297,16 @@ struct Recommender {
     private func evalModels() -> WindowEval? {
         guard let w = snapshot.scopedWeekly else { return nil }
         let remaining = w.remainingPercent
+        if newPaceUI {
+            if remaining == 0 { return WindowEval(urgency: .critical, line: "\(scopedModelName) weekly exhausted") }
+            switch w.paceTier(kind: .weekly) {
+            case .runsOut:
+                return WindowEval(urgency: .high, line: "\(scopedModelName) weekly: \(w.runsOutCaption)")
+            case .hot:
+                return WindowEval(urgency: .medium, line: "\(scopedModelName) weekly: tight margin at reset")
+            default: break
+            }
+        }
         if remaining < 10 {
             return WindowEval(urgency: .high, line: "\(scopedModelName) weekly: \(pct(remaining)) left")
         }

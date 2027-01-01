@@ -5,6 +5,7 @@ import SwiftUI
 /// charts renderable in isolation for testing.
 struct StatisticsView: View {
     @EnvironmentObject var store: UsageStore
+    @Environment(\.dismiss) private var dismiss
     let openCount: Int
 
     var body: some View {
@@ -17,6 +18,7 @@ struct StatisticsView: View {
             conversion: store.weeklyConversion,
             openCount: openCount
         )
+        .onExitCommand { dismiss() }
     }
 }
 

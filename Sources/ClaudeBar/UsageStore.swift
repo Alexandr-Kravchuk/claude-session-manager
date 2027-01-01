@@ -465,7 +465,7 @@ final class UsageStore: ObservableObject {
         let remaining = window.remainingPercent
         switch kind {
         case .session:
-            return "5h \(Int(remaining.rounded()))%"
+            return "5h \(window.remainingLabel)"
         case .weekly:
             if let recovery = recoveryText(for: window) {
                 return "7d \(recovery)"

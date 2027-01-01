@@ -13,7 +13,7 @@ struct StatisticsContent: View {
     let openCount: Int
 
     @State private var tab: StatisticsTab = .usage
-    @AppStorage("com.claudebar.historyRange") private var range: HistoryRange = .oneDay
+    @AppStorage("com.claudebar.historyRange") private var range: HistoryRange = HistoryRange(rawValue: "oneDay")!
 
     private let weekdayOrder = [1, 2, 3, 4, 5, 6, 0]
     private let weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -32,7 +32,6 @@ struct StatisticsContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onChange(of: tab) { Telemetry.feature("statistics_tab", value: $0.rawValue) }
-        .onChange(of: range) { Telemetry.feature("history_range", value: String(describing: $0)) }
         .frame(minWidth: 760, minHeight: 570)
         .background(Color(NSColor.windowBackgroundColor))
     }
@@ -85,17 +84,28 @@ struct StatisticsContent: View {
             VStack(alignment: .leading, spacing: 22) {
                 currentUsageCards
 
-                HStack(alignment: .firstTextBaseline) {
+                HStack {
                     sectionHeader("Quota burn", systemImage: "chart.xyaxis.line")
                     Spacer()
-                    Picker("History range", selection: $range) {
-                        ForEach(HistoryRange.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
+                    Slider(value: Binding(
+                        get: { Double(range.index) },
+                        set: { range = HistoryRange(index: Int($0.rounded())) }
+                    ), in: 0...Double(HistoryRange.steps.count - 1), step: 1) {
+                        Text("History range")
+                    } minimumValueLabel: {
+                        Text("6h")
+                    } maximumValueLabel: {
+                        Text("30d")
+                    } onEditingChanged: { editing in
+                        if !editing { Telemetry.feature("history_range", value: range.rawValue) }
                     }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
+                    .font(.caption)
+                    .frame(width: 270)
+                    .accessibilityValue(Text(range.title))
+                    Text(range.title)
+                        .monospacedDigit()
+                        .frame(width: 62, alignment: .trailing)
                 }
 
                 if chartSamples.count < 2 {
@@ -389,7 +399,7 @@ private struct BurnChartView: View {
     /// highlight, and per-session ideal-pace lines. On 14d/30d a 5h window is a few percent of
     /// the chart width, so those marks collapse into noise and are hidden.
     private var isShortRange: Bool {
-        [.sixHours, .twelveHours, .oneDay, .sevenDays].contains(range)
+        range.hours <= 7 * 24
     }
 
     private var dataStart: Date { samples.first?.date ?? Date() }
@@ -787,8 +797,8 @@ private struct BurnChartView: View {
                 AxisGridLine()
                 AxisValueLabel {
                     if let date = value.as(Date.self), shouldLabelTick(date) {
-                        if range == .sevenDays {
-                            // 7d shows day labels on their own pass below (at noon), so the
+                        if usesDayLabels {
+                            // Day labels have their own pass below (at midnight), so the
                             // 9:00/18:00 hour ticks only need the time, not a repeated date.
                             Text(date, format: .dateTime.hour().minute())
                                 .font(.system(size: 10))
@@ -806,7 +816,7 @@ private struct BurnChartView: View {
                     }
                 }
             }
-            if range == .sevenDays {
+            if usesDayLabels {
                 AxisMarks(values: dayLabelTicks) { value in
                     AxisValueLabel {
                         if let date = value.as(Date.self) {
@@ -954,7 +964,7 @@ private struct BurnChartView: View {
 
     @ChartContentBuilder
     private var dayDividerMarks: some ChartContent {
-        ForEach(range == .sevenDays ? dayLabelTicks : [], id: \.self) { day in
+        ForEach(usesDayLabels ? dayLabelTicks : [], id: \.self) { day in
             RuleMark(x: .value("Day", day))
                 .foregroundStyle(Color.secondary.opacity(0.4))
                 .lineStyle(StrokeStyle(lineWidth: 1))
@@ -1325,7 +1335,7 @@ private struct BurnChartView: View {
     }
 
     /// Grey bands over 9:00–18:00 each day, so the burn curve reads against work hours at a
-    /// glance. Only the intraday ranges (6h/12h/1d) and 7d are zoomed in enough for day-by-day
+    /// glance. Ranges up to a week are zoomed in enough for day-by-day
     /// banding to mean anything. Spans the visible domain, not the data, so bands fill the whole
     /// window even when scrolled to a region with sparse samples.
     private var workHourBands: [(start: Date, end: Date)] {
@@ -1450,7 +1460,7 @@ private struct BurnChartView: View {
         return ticks
     }
 
-    /// 7d's day labels, kept as their own axis pass at midnight — 2 ticks (6h) clear of the
+    /// Multi-day labels, kept as their own axis pass at midnight — 2 ticks (6h) clear of the
     /// previous day's 18:00 and 3 ticks (9h) clear of this day's 9:00 — so they read as a
     /// separate "which day" row instead of colliding with the hour labels.
     private var dayLabelTicks: [Date] {
@@ -1461,24 +1471,20 @@ private struct BurnChartView: View {
     /// collapse to a repeated date the way an auto `.stride` would over a ~1-day span. Short
     /// windows also show the time so ticks within one day stay distinct.
     private var xAxisStyle: (unit: Calendar.Component, count: Int, showTime: Bool) {
-        // 6h/12h/1d/7d use a fixed hour stride that divides 9 — so xAxisTicks' midnight anchor
-        // puts 9:00 and 18:00 exactly on a tick (the work-hour band edges) regardless of window.
-        if range == .sixHours { return (.hour, 1, true) }   // 6h span too short for a 3h stride
-        if range == .twelveHours || range == .oneDay || range == .sevenDays { return (.hour, 3, true) }
-        switch range.interval {
-        case ..<(36 * 3600):   return (.hour, 6, true)    // < 1.5 days
-        case ..<(3 * 86400):   return (.hour, 12, true)   // < 3 days
-        case ..<(9 * 86400):   return (.day, 1, false)
-        default:               return (.day, 3, false)
+        switch range.hours {
+        case ...9: return (.hour, 1, true)
+        case ...168: return (.hour, 3, true)
+        case ...288: return (.day, 1, false)
+        case ...480: return (.day, 2, false)
+        default: return (.day, 3, false)
         }
     }
 
-    /// The 7d view's 3-hour gridlines are too dense to label every one (56 across the chart
-    /// would overlap into an unreadable smear) — keep the fine gridlines for visual rhythm but
-    /// only draw text at the work-hour band edges (9:00, 18:00), same as 1d where every tick
-    /// (including those two) is labeled. 1d has few enough ticks (8) to label all of them.
+    // On multi-day hourly grids, label only midnight and the two work-hour edges.
+    private var usesDayLabels: Bool { isShortRange && range.hours > 36 }
+
     private func shouldLabelTick(_ date: Date) -> Bool {
-        guard range == .sevenDays else { return true }
+        guard usesDayLabels else { return true }
         let hour = Calendar.current.component(.hour, from: date)
         return hour == 9 || hour == 18
     }
@@ -1579,34 +1585,32 @@ private enum StatisticsTab: String, CaseIterable, Identifiable {
     var icon: String { self == .usage ? "chart.xyaxis.line" : "clock" }
 }
 
-private enum HistoryRange: String, CaseIterable, Identifiable {
-    case sixHours
-    case twelveHours
-    case oneDay
-    case sevenDays
-    case fourteenDays
-    case thirtyDays
+private struct HistoryRange: RawRepresentable, Equatable {
+    // Give each scale a similar amount of slider travel.
+    static let steps = Array(6...48)
+        + Array(stride(from: 51, through: 168, by: 3))
+        + Array(stride(from: 180, through: 720, by: 12))
 
-    var id: Self { self }
+    let index: Int
+    var hours: Int { Self.steps[index] }
+    var interval: TimeInterval { Double(hours) * 3600 }
     var title: String {
-        switch self {
-        case .sixHours: return "6h"
-        case .twelveHours: return "12h"
-        case .oneDay: return "1d"
-        case .sevenDays: return "7d"
-        case .fourteenDays: return "14d"
-        case .thirtyDays: return "30d"
-        }
+        let days = hours / 24, remainder = hours % 24
+        if days == 0 { return "\(hours)h" }
+        return remainder == 0 ? "\(days)d" : "\(days)d \(remainder)h"
     }
-    var interval: TimeInterval {
-        switch self {
-        case .sixHours: return 6 * 3600
-        case .twelveHours: return 12 * 3600
-        case .oneDay: return 1 * 86400
-        case .sevenDays: return 7 * 86400
-        case .fourteenDays: return 14 * 86400
-        case .thirtyDays: return 30 * 86400
-        }
+
+    init(index: Int) { self.index = index }
+
+    // Preserve stored presets and their existing telemetry values.
+    private static let presets = ["sixHours": 6, "twelveHours": 12, "oneDay": 24,
+                                  "sevenDays": 168, "fourteenDays": 336, "thirtyDays": 720]
+    var rawValue: String { Self.presets.first { $0.value == hours }?.key ?? String(hours) }
+
+    init?(rawValue: String) {
+        guard let hours = Self.presets[rawValue] ?? Int(rawValue),
+              let index = Self.steps.firstIndex(of: hours) else { return nil }
+        self.index = index
     }
 }
 

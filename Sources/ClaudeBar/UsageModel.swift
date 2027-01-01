@@ -147,25 +147,33 @@ struct RateWindow {
     }
 
     func paceTier(kind: WindowKind) -> PaceTier {
-        guard resetsAt != nil else { return .early }
-        // Measured exhaustion is a fact, not a forecast — don't wait out the
-        // burn-rate warmup before going red.
-        if remainingPercent < 5 { return .runsOut }
+        if remainingPercent == 0 { return .runsOut }
         guard let projected = projectedUsageAtReset,
               let fraction = elapsedFraction else { return .early }
         // Too little of the window elapsed to trust a whole-window average — unless
         // usage is already so high that even an early forecast is clearly real.
         let earlyGate = kind == .session ? 0.10 : 0.05
         if fraction < earlyGate && usedPercent < 50 { return .early }
-        if projected >= 100 {
-            // Anti-flap: minutes after a reset the average blows up on a tiny
-            // denominator; don't go red until real usage or time backs it.
-            if usedPercent < 20 && fraction < 0.10 { return .hot }
-            return .runsOut
-        }
+        // Once past the warmup, report a predicted shortfall even early in the week.
+        if projected > 100 { return .runsOut }
         if projected >= 85 { return .hot }
         if kind == .weekly && projected < 60 && fraction >= 0.25 { return .idle }
         return .onPace
+    }
+
+    var remainingLabel: String {
+        if remainingPercent > 0 && remainingPercent < 1 { return "<1%" }
+        return "\(Int(remainingPercent.rounded()))%"
+    }
+
+    var runsOutCaption: String {
+        if remainingPercent == 0 { return "Exhausted" }
+        guard let runOut = timeToExhaustion else { return "Will exhaust before reset" }
+        let duration = runOut < 60 ? "<1m" : formatDuration(runOut)
+        if let resetIn = timeUntilReset, resetIn - runOut >= 60 {
+            return "Runs out in \(duration) — \(formatDuration(resetIn - runOut)) early"
+        }
+        return "Runs out in \(duration)"
     }
 
     static func from(_ window: OAuthWindow?, durationHours: Double) -> RateWindow? {

@@ -163,12 +163,12 @@ struct MenuView: View {
                 paceChip(tier, window: window)
                 // Always primary: the measured level is a fact, the pace verdict is a
                 // forecast — they live in separate visual channels.
-                Text("\(Int(window.remainingPercent.rounded()))% left")
+                Text("\(window.remainingLabel) left")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.primary)
             }
 
-            paceBar(window: window, tier: tier, kind: kind, weeklyLimitAt: weeklyLimitAt, weeklyLimitReached: weeklyRunOut != nil)
+            paceBar(window: window, tier: tier, weeklyLimitAt: weeklyLimitAt, weeklyLimitReached: weeklyRunOut != nil)
 
             if let resetIn = window.timeUntilReset {
                 HStack(spacing: 4) {
@@ -195,7 +195,7 @@ struct MenuView: View {
         HStack(spacing: 3) {
             Image(systemName: tier.symbol)
                 .font(.system(size: 8))
-            Text(tier.word)
+            Text(window.remainingPercent == 0 ? "Exhausted" : tier.word)
                 .font(.system(size: 9, weight: .semibold))
         }
         .foregroundColor(tier.color)
@@ -214,97 +214,42 @@ struct MenuView: View {
         return "Pace vs even burn — projected to use \(Int(projected.rounded()))% of this window by reset, at average pace since window start"
     }
 
-    /// Bullet-style bar: neutral base fill, a tier-colored band for the gap between
-    /// the fill edge and the even-pace caret, and the caret itself. Geometry is shared
-    /// by both fill modes: `a` is the fill edge, `b` the even-pace position.
-    private func paceBar(window: RateWindow, tier: PaceTier, kind: WindowKind, weeklyLimitAt: Double?, weeklyLimitReached: Bool) -> some View {
+    /// The main track measures usage (or remaining quota). A separate thin strip
+    /// shows the distance to even pace without extending or obscuring the fill.
+    private func paceBar(window: RateWindow, tier: PaceTier, weeklyLimitAt: Double?, weeklyLimitReached: Bool) -> some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let fillEdge = min(100.0, max(0.0, fillBars ? window.usedPercent : window.remainingPercent))
-            let caret: Double? = window.elapsedFraction.map {
-                min(100.0, max(0.0, (fillBars ? $0 : 1 - $0) * 100))
-            }
-            // Tier-gated: respects the early gate and the anti-flap downgrade, so the
-            // bar can't flash red while the chip says "Early"/"Hot".
-            let overshoot = tier == .runsOut && (window.projectedUsageAtReset ?? 0) >= 100
-
+            let fraction = min(1, max(0, window.usedPercent / 100))
+            let edge = width * (fillBars ? fraction : 1 - fraction)
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color.secondary.opacity(0.12))
+                Capsule()
+                    .fill(Color.secondary.opacity(0.16))
                     .frame(height: 6)
+                Capsule()
+                    .fill(tier == .runsOut ? Color.red : Color.primary.opacity(0.52))
+                    .frame(width: edge, height: 6)
 
-                if let caret {
-                    let lower = min(fillEdge, caret)
-                    let upper = max(fillEdge, caret)
-                    let band = bandColor(tier: tier, window: window, kind: kind)
-
-                    // Base fill — the undisputed part, no judgment. In remaining mode
-                    // an overshoot dooms what's left, so it tints red. With no verdict
-                    // band the base runs to the actual fill edge, so the bar never
-                    // under-reports the measured level.
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(overshoot && !fillBars ? Color.red.opacity(0.35) : Color.secondary.opacity(0.45))
-                        .frame(width: width * (band == nil ? fillEdge : lower) / 100, height: 6)
-
-                    if let band, upper > lower {
-                        Rectangle()
-                            .fill(band)
-                            .frame(width: max(2, width * (upper - lower) / 100), height: 6)
-                            .offset(x: width * lower / 100)
+                if let elapsed = window.elapsedFraction {
+                    let caret = width * (fillBars ? elapsed : 1 - elapsed)
+                    if tier != .early {
+                        Capsule()
+                            .fill(fraction > elapsed ? Color.red : Color.green.opacity(0.65))
+                            .frame(width: abs(edge - caret), height: 2)
+                            .offset(x: min(edge, caret), y: 5)
+                            .help("Gap to even pace — green is spare quota, red is excess usage")
                     }
-
-                    if overshoot {
-                        if fillBars {
-                            Rectangle()
-                                .fill(Color.red.opacity(0.35))
-                                .frame(width: width * (100 - upper) / 100, height: 6)
-                                .offset(x: width * upper / 100)
-                            Image(systemName: "arrowtriangle.right.fill")
-                                .font(.system(size: 7))
-                                .foregroundColor(.red)
-                                .shadow(color: Color(NSColor.windowBackgroundColor), radius: 1)
-                                .offset(x: width - 7)
-                        } else {
-                            Image(systemName: "arrowtriangle.left.fill")
-                                .font(.system(size: 7))
-                                .foregroundColor(.red)
-                                .shadow(color: Color(NSColor.windowBackgroundColor), radius: 1)
-                        }
-                    }
-
                     Rectangle()
-                        .fill(Color.primary.opacity(0.8))
+                        .fill(Color.primary.opacity(0.9))
                         .frame(width: 2, height: 12)
-                        .offset(x: max(0, min(width - 2, width * caret / 100 - 1)))
+                        .offset(x: max(0, min(width - 2, caret - 1)))
                         .help("Even-pace mark — the fill should end near here")
-                } else {
-                    // No reset date — no pace reference, just a neutral level.
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Color.secondary.opacity(0.45))
-                        .frame(width: width * fillEdge / 100, height: 6)
                 }
                 weeklyLimitMarker(at: weeklyLimitAt, reached: weeklyLimitReached, barWidth: width)
             }
+            .frame(height: 12)
             .animation(.easeInOut(duration: 0.4), value: window.remainingPercent)
         }
         .frame(height: 12)
-    }
-
-    /// Which color the deviation band gets — and whether it's drawn at all. A slow
-    /// session is lunch, not waste, so its surplus stays unpainted except for the
-    /// late-window "use it or lose it" hint.
-    private func bandColor(tier: PaceTier, window: RateWindow, kind: WindowKind) -> Color? {
-        switch tier {
-        case .early:
-            return nil
-        case .idle, .hot, .runsOut:
-            return tier.color
-        case .onPace:
-            if kind == .session {
-                return sessionLateHint(window) ? Color.blue.opacity(0.35) : nil
-            }
-            return tier.color
-        }
     }
 
     /// Last hour of the session window with half the quota still projected unused.
@@ -318,12 +263,12 @@ struct MenuView: View {
         let caption = Font.system(size: 10)
         if let weeklyRunOut {
             // The weekly quota stops this session first — the chart's "7d out" moment.
-            Text("Weekly runs out in \(formatDuration(weeklyRunOut))")
+            Text(weeklyRunOut == 0 ? "Weekly exhausted" : "Weekly runs out in \(weeklyRunOut < 60 ? "<1m" : formatDuration(weeklyRunOut))")
                 .font(caption)
                 .foregroundColor(.orange)
         } else if kind == .session, sessionLateHint(window),
            let left = window.projectedLeftAtReset, let resetIn = window.timeUntilReset {
-            Text("~\(Int(left.rounded()))% expires in \(formatDuration(resetIn)) — go big")
+            Text("~\(Int(left.rounded()))% expires unused in \(formatDuration(resetIn))")
                 .font(caption)
                 .foregroundColor(.blue)
         } else {
@@ -338,29 +283,17 @@ struct MenuView: View {
                     .font(caption)
                     .foregroundColor(.blue)
             case .onPace, .hot:
-                // max(0, …): the anti-flap hot state can carry a >100% projection.
                 Text("~\(Int(max(0, window.projectedLeftAtReset ?? 0).rounded()))% left at reset")
                     .font(caption)
                     .foregroundColor(tier == .hot ? .orange : .secondary)
             case .runsOut:
-                Text(runsOutCaption(window))
-                    .font(caption)
-                    .foregroundColor(.red)
+                if window.remainingPercent > 0 {
+                    Text(window.runsOutCaption)
+                        .font(caption)
+                        .foregroundColor(.red)
+                }
             }
         }
-    }
-
-    private func runsOutCaption(_ window: RateWindow) -> String {
-        if window.remainingPercent < 5 {
-            return "Exhausted — resets in \(formatDuration(window.timeUntilReset ?? 0))"
-        }
-        if let runOut = window.timeToExhaustion {
-            if let resetIn = window.timeUntilReset, resetIn > runOut {
-                return "Runs out in \(formatDuration(runOut)) — \(formatDuration(resetIn - runOut)) early"
-            }
-            return "Runs out in \(formatDuration(runOut))"
-        }
-        return "Will exhaust before reset"
     }
 
     private func accessibilityText(title: String, window: RateWindow, tier: PaceTier, kind: WindowKind) -> String {
@@ -370,15 +303,15 @@ struct MenuView: View {
         case .idle: pacePhrase = "idle pace"
         case .onPace: pacePhrase = "on pace"
         case .hot: pacePhrase = "hot pace"
-        case .runsOut: pacePhrase = "running out"
+        case .runsOut: pacePhrase = window.runsOutCaption
         }
         var parts = [
-            "\(title): \(Int(window.remainingPercent.rounded())) percent left",
+            "\(title): \(window.remainingLabel) left",
             pacePhrase,
         ]
         if kind == .session, sessionLateHint(window), let left = window.projectedLeftAtReset {
             parts.append("about \(Int(left.rounded())) percent expires unused before reset")
-        } else if tier != .early, let left = window.projectedLeftAtReset {
+        } else if tier != .early, tier != .runsOut, let left = window.projectedLeftAtReset {
             parts.append(left >= 0
                 ? "about \(Int(left.rounded())) percent left at reset"
                 : "projected to run out before reset")
@@ -439,7 +372,7 @@ struct MenuView: View {
                     Spacer()
                     if let weeklyRunOut {
                         // The weekly quota stops this session before the reset this caption projects to.
-                        Text("Weekly runs out in \(formatDuration(weeklyRunOut))")
+                        Text(weeklyRunOut == 0 ? "Weekly exhausted" : "Weekly runs out in \(weeklyRunOut < 60 ? "<1m" : formatDuration(weeklyRunOut))")
                             .font(.system(size: 10))
                             .foregroundColor(.orange)
                     } else if let projected = window.projectedUsageAtReset {

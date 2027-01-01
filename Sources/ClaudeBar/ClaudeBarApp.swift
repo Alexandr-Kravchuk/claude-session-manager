@@ -3,14 +3,25 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // .accessory (not .prohibited): keeps ClaudeBar out of the Dock and app switcher
-        // while still letting the Statistics window open and take focus when requested.
         NSApp.setActivationPolicy(.accessory)
+        // SwiftUI can retain the Window content after close. Track the AppKit window
+        // so minimizing keeps the Dock icon and closing always removes it.
+        for event in [NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(statisticsWindowChanged),
+                                                   name: event, object: nil)
+        }
         Telemetry.requestConsentIfNeeded()
         Telemetry.start()
         #if DEBUG
         runFastBurnSegmentsSelfCheck()
         #endif
+    }
+
+    @objc private func statisticsWindowChanged(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window.identifier?.rawValue == StatisticsWindow.id else { return }
+        let closing = notification.name == NSWindow.willCloseNotification
+        NSApp.setActivationPolicy(closing ? .accessory : .regular)
     }
 }
 
